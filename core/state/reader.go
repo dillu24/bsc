@@ -134,12 +134,18 @@ func (r *flatReader) Storage(addr common.Address, key common.Hash) (common.Hash,
 	if err != nil {
 		return common.Hash{}, err
 	}
-	if len(ret) == 0 {
+	return decodeFlatSlot(ret)
+}
+
+// decodeFlatSlot turns a storage slot as the flat state stores it into its
+// value. An empty blob is a slot that doesn't exist.
+func decodeFlatSlot(blob []byte) (common.Hash, error) {
+	if len(blob) == 0 {
 		return common.Hash{}, nil
 	}
 	// Perform the rlp-decode as the slot value is RLP-encoded in the state
 	// snapshot.
-	_, content, _, err := rlp.Split(ret)
+	_, content, _, err := rlp.Split(blob)
 	if err != nil {
 		return common.Hash{}, err
 	}

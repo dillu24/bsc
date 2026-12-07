@@ -320,13 +320,21 @@ func (dl *diffLayer) accountRLP(hash common.Hash, depth int) ([]byte, error) {
 //
 // Note the returned slot is not a copy, please don't modify it.
 func (dl *diffLayer) Storage(accountHash, storageHash common.Hash) ([]byte, error) {
+	blob, _, err := dl.StorageWithMiss(accountHash, storageHash)
+	return blob, err
+}
+
+// StorageWithMiss is Storage that also reports whether the slot missed the
+// disk layer's clean cache. A slot found in a diff layer is in memory, so it
+// never counts as a miss.
+func (dl *diffLayer) StorageWithMiss(accountHash, storageHash common.Hash) ([]byte, bool, error) {
 	// Check the bloom filter first whether there's even a point in reaching into
 	// all the maps in all the layers below
 	dl.lock.RLock()
 	// Check staleness before reaching further.
 	if dl.Stale() {
 		dl.lock.RUnlock()
-		return nil, ErrSnapshotStale
+		return nil, false, ErrSnapshotStale
 	}
 	var origin *diskLayer
 	hit := dl.diffed.ContainsHash(storageBloomHash(accountHash, storageHash))
@@ -339,7 +347,7 @@ func (dl *diffLayer) Storage(accountHash, storageHash common.Hash) ([]byte, erro
 	// diff layers, reach straight into the bottom persistent disk layer
 	if origin != nil {
 		snapshotBloomStorageMissMeter.Mark(1)
-		return origin.Storage(accountHash, storageHash)
+		return origin.StorageWithMiss(accountHash, storageHash)
 	}
 	// The bloom filter hit, start poking in the internal maps
 	return dl.storage(accountHash, storageHash, 0)
@@ -347,15 +355,16 @@ func (dl *diffLayer) Storage(accountHash, storageHash common.Hash) ([]byte, erro
 
 // storage is an internal version of Storage that skips the bloom filter checks
 // and uses the internal maps to try and retrieve the data. It's meant  to be
-// used if a higher layer's bloom filter hit already.
-func (dl *diffLayer) storage(accountHash, storageHash common.Hash, depth int) ([]byte, error) {
+// used if a higher layer's bloom filter hit already. Like StorageWithMiss, it
+// also reports whether the slot missed the disk layer's clean cache.
+func (dl *diffLayer) storage(accountHash, storageHash common.Hash, depth int) ([]byte, bool, error) {
 	dl.lock.RLock()
 	defer dl.lock.RUnlock()
 
 	// If the layer was flattened into, consider it invalid (any live reference to
 	// the original should be marked as unusable).
 	if dl.Stale() {
-		return nil, ErrSnapshotStale
+		return nil, false, ErrSnapshotStale
 	}
 	// If the account is known locally, try to resolve the slot locally
 	if storage, ok := dl.storageData[accountHash]; ok {
@@ -368,7 +377,7 @@ func (dl *diffLayer) storage(accountHash, storageHash common.Hash, depth int) ([
 				snapshotDirtyStorageInexMeter.Mark(1)
 			}
 			snapshotBloomStorageTrueHitMeter.Mark(1)
-			return data, nil
+			return data, false, nil
 		}
 	}
 	// Storage slot unknown to this diff, resolve from parent
@@ -377,7 +386,7 @@ func (dl *diffLayer) storage(accountHash, storageHash common.Hash, depth int) ([
 	}
 	// Failed to resolve through diff layers, mark a bloom error and use the disk
 	snapshotBloomStorageFalseHitMeter.Mark(1)
-	return dl.parent.Storage(accountHash, storageHash)
+	return dl.parent.StorageWithMiss(accountHash, storageHash)
 }
 
 // Update creates a new layer on top of the existing snapshot diff tree with

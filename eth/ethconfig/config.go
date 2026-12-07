@@ -245,8 +245,9 @@ type Config struct {
 	// RPCRunAheadSlowRead is how long one of the call's storage reads must take
 	// to start the scout: reads served from memory are much faster than ones
 	// from disk, so a slow read shows the call is waiting on disk, where the
-	// scout helps. Calls that never wait don't pay for a scout. 0 starts the
-	// scout on the call's first storage read.
+	// scout helps. Calls that never wait don't pay for a scout. Only reads that
+	// missed the state cache count, since a busy CPU can make a read from
+	// memory look slow. 0 starts the scout on the call's first such read.
 	RPCRunAheadSlowRead time.Duration
 
 	// RPCCallCache is the memory allowance (MB) for eth-call results, so a

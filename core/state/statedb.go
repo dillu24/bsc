@@ -99,9 +99,9 @@ type StateDB struct {
 	noStorageCache bool
 
 	// storageReadHook, if set, is told how long each storage read from the
-	// reader took. Run-ahead uses it to start its scout once the call waits on
-	// disk. Copies don't inherit it.
-	storageReadHook func(time.Duration)
+	// reader took and where it found its value. Run-ahead uses it to start its
+	// scout once the call waits on disk. Copies don't inherit it.
+	storageReadHook func(time.Duration, ReadSource)
 
 	// This map holds 'live' objects, which will get modified while
 	// processing a state transition.

@@ -787,7 +787,7 @@ var (
 	}
 	RPCRunAheadSlowReadFlag = &cli.DurationFlag{
 		Name:     "rpc.runaheadslowread",
-		Usage:    "Sets how long one storage read of an eth_call must take to start its run-ahead scout (0 = on the first read; only with --rpc.runahead)",
+		Usage:    "Sets how long one storage read of an eth_call that missed the state cache must take to start its run-ahead scout (0 = on the first such read; only with --rpc.runahead)",
 		Value:    ethconfig.Defaults.RPCRunAheadSlowRead,
 		Category: flags.APICategory,
 	}

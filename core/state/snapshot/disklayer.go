@@ -146,20 +146,28 @@ func (dl *diskLayer) AccountRLP(hash common.Hash) ([]byte, error) {
 // Storage directly retrieves the storage data associated with a particular hash,
 // within a particular account.
 func (dl *diskLayer) Storage(accountHash, storageHash common.Hash) ([]byte, error) {
+	blob, _, err := dl.StorageWithMiss(accountHash, storageHash)
+	return blob, err
+}
+
+// StorageWithMiss is Storage that also reports whether the slot missed the
+// clean cache, so it had to be read from the database. The database may still
+// find it in its own memory, but only reads that miss here can reach the disk.
+func (dl *diskLayer) StorageWithMiss(accountHash, storageHash common.Hash) ([]byte, bool, error) {
 	dl.lock.RLock()
 	defer dl.lock.RUnlock()
 
 	// If the layer was flattened into, consider it invalid (any live reference to
 	// the original should be marked as unusable).
 	if dl.stale {
-		return nil, ErrSnapshotStale
+		return nil, false, ErrSnapshotStale
 	}
 	key := append(accountHash[:], storageHash[:]...)
 
 	// If the layer is being generated, ensure the requested hash has already been
 	// covered by the generator.
 	if dl.genMarker != nil && bytes.Compare(key, dl.genMarker) > 0 {
-		return nil, ErrNotCoveredYet
+		return nil, false, ErrNotCoveredYet
 	}
 	// If we're in the disk layer, all diff layers missed
 	snapshotDirtyStorageMissMeter.Mark(1)
@@ -168,7 +176,7 @@ func (dl *diskLayer) Storage(accountHash, storageHash common.Hash) ([]byte, erro
 	if blob, found := dl.cache.HasGet(nil, key); found {
 		snapshotCleanStorageHitMeter.Mark(1)
 		snapshotCleanStorageReadMeter.Mark(int64(len(blob)))
-		return blob, nil
+		return blob, false, nil
 	}
 	// Cache doesn't contain storage slot, pull from disk and cache for later
 	blob := rawdb.ReadStorageSnapshot(dl.diskdb, accountHash, storageHash)
@@ -180,7 +188,7 @@ func (dl *diskLayer) Storage(accountHash, storageHash common.Hash) ([]byte, erro
 	} else {
 		snapshotCleanStorageInexMeter.Mark(1)
 	}
-	return blob, nil
+	return blob, true, nil
 }
 
 // Update creates a new layer on top of the existing snapshot diff tree with

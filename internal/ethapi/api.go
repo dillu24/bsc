@@ -1048,12 +1048,13 @@ func doCall(ctx context.Context, b Backend, args TransactionArgs, state *state.S
 
 // runAhead prepares a scout run of the call, on a copy of the state whose
 // storage reads never wait on disk (see state.RunAheadCopy). The scout starts
-// in the background on the real call's first storage read that takes at least
-// RPCRunAheadSlowRead, a sign the call is waiting on disk; calls served from
-// memory never start it, so they don't pay for a second run. Once started, the
-// scout overtakes the waiting call and starts reading the slots it will need,
-// so the real call finds them in memory. The scout's result is thrown away. The
-// returned function stops it; call it once the real call has finished.
+// in the background on the real call's first storage read that went past the
+// state cache and took at least RPCRunAheadSlowRead, a sign the call is
+// waiting on disk (see slowReadTrigger); calls served from memory never start
+// it, so they don't pay for a second run. Once started, the scout overtakes
+// the waiting call and starts reading the slots it will need, so the real call
+// finds them in memory. The scout's result is thrown away. The returned
+// function stops it; call it once the real call has finished.
 func runAhead(ctx context.Context, b Backend, args TransactionArgs, state *state.StateDB, header *types.Header, blockCtx vm.BlockContext, precompiles vm.PrecompiledContracts, globalGasCap uint64) (stop func()) {
 	threads := b.RPCPrefetchThreads()
 	if threads <= 0 {
@@ -1085,15 +1086,21 @@ func runAhead(ctx context.Context, b Backend, args TransactionArgs, state *state
 }
 
 // slowReadTrigger returns a storage read hook that calls start, once, on the
-// first read that takes at least threshold. A zero threshold starts on the
-// first read.
-func slowReadTrigger(threshold time.Duration, start func()) func(time.Duration) {
+// first read that takes at least threshold and wasn't served from memory. A
+// zero threshold starts on the first such read.
+//
+// Time alone isn't enough: when the node is busy, a read from memory can wait
+// for the CPU long enough to look like a disk read, and would start a scout
+// that only adds load. So reads the state cache served never start one. When
+// the reader can't tell where the value came from, the time decides alone.
+func slowReadTrigger(threshold time.Duration, start func()) func(time.Duration, state.ReadSource) {
 	started := false
-	return func(d time.Duration) {
-		if !started && d >= threshold {
-			started = true
-			start()
+	return func(d time.Duration, source state.ReadSource) {
+		if started || d < threshold || source == state.SourceMemory {
+			return
 		}
+		started = true
+		start()
 	}
 }
 

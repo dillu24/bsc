@@ -57,11 +57,23 @@ func (s *StateDB) RunAheadCopy(threads int) (scout *StateDB, stop func()) {
 }
 
 // SetStorageReadHook makes s call hook with the duration of every storage read
-// that goes to its reader, so not reads it already holds in memory. nil removes
-// the hook. The hook runs on the goroutine doing the read, in the middle of the
-// read, so it must return at once. Copies of s don't inherit it.
-func (s *StateDB) SetStorageReadHook(hook func(time.Duration)) {
+// that goes to its reader, so not reads it already holds in memory, and with
+// where the reader found the value (see ReadSource). nil removes the hook. The
+// hook runs on the goroutine doing the read, in the middle of the read, so it
+// must return at once. Copies of s don't inherit it.
+func (s *StateDB) SetStorageReadHook(hook func(time.Duration, ReadSource)) {
 	s.storageReadHook = hook
+}
+
+// readStorage reads a slot from the reader. Only a hook needs to know where
+// the value was found, so without one the read takes the usual path: block
+// import never sets a hook and never pays for the extra step.
+func (s *StateDB) readStorage(addr common.Address, slot common.Hash) (common.Hash, ReadSource, error) {
+	if s.storageReadHook == nil {
+		value, err := s.reader.Storage(addr, slot)
+		return value, SourceUnknown, err
+	}
+	return readStorageWithSource(s.reader, addr, slot)
 }
 
 // runAheadSlot is one storage slot of one account.

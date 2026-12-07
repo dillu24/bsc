@@ -4552,28 +4552,48 @@ func TestGetStorageValues(t *testing.T) {
 }
 
 // TestSlowReadTrigger checks that run-ahead's trigger starts the scout once, on
-// the first read at or above the threshold, and on the very first read when the
-// threshold is zero.
+// the first read at or above the threshold that wasn't served from memory, and
+// on the first such read when the threshold is zero.
 func TestSlowReadTrigger(t *testing.T) {
+	// read is one storage read as the hook hears it.
+	type read struct {
+		took   time.Duration
+		source state.ReadSource
+	}
+	var (
+		fast = 10 * time.Microsecond
+		slow = time.Millisecond
+	)
 	for _, tt := range []struct {
+		name      string
 		threshold time.Duration
-		reads     []time.Duration
+		reads     []read
 		wantAt    int // index of the read that starts the scout, -1 for never
 	}{
-		{0, []time.Duration{time.Microsecond, time.Millisecond}, 0},
-		{50 * time.Microsecond, []time.Duration{time.Microsecond, 49 * time.Microsecond}, -1},
-		{50 * time.Microsecond, []time.Duration{time.Microsecond, 50 * time.Microsecond, time.Millisecond}, 1},
+		{"slow database read", 100 * time.Microsecond, []read{{fast, state.SourceDatabase}, {slow, state.SourceDatabase}}, 1},
+		{"read at the threshold", slow, []read{{slow, state.SourceDatabase}}, 0},
+		{"fast reads only", 100 * time.Microsecond, []read{{fast, state.SourceDatabase}, {fast, state.SourceUnknown}}, -1},
+
+		// A busy CPU can make memory reads slow; they must never start it.
+		{"slow memory reads", 100 * time.Microsecond, []read{{slow, state.SourceMemory}, {slow, state.SourceMemory}}, -1},
+		{"slow memory read, then slow database read", 100 * time.Microsecond, []read{{slow, state.SourceMemory}, {slow, state.SourceDatabase}}, 1},
+
+		// A reader that can't tell where the value came from leaves it to time.
+		{"slow unknown read", 100 * time.Microsecond, []read{{fast, state.SourceUnknown}, {slow, state.SourceUnknown}}, 1},
+
+		// Zero starts on the first read that wasn't served from memory.
+		{"zero threshold", 0, []read{{fast, state.SourceMemory}, {fast, state.SourceDatabase}, {slow, state.SourceDatabase}}, 1},
 	} {
 		starts, at := 0, -1
 		trigger := slowReadTrigger(tt.threshold, func() { starts++ })
-		for i, d := range tt.reads {
-			trigger(d)
+		for i, r := range tt.reads {
+			trigger(r.took, r.source)
 			if starts == 1 && at == -1 {
 				at = i
 			}
 		}
 		if at != tt.wantAt || starts > 1 {
-			t.Errorf("threshold %v, reads %v: started at read %d (%d times), want read %d once", tt.threshold, tt.reads, at, starts, tt.wantAt)
+			t.Errorf("%s: started at read %d (%d times), want read %d once", tt.name, at, starts, tt.wantAt)
 		}
 	}
 }

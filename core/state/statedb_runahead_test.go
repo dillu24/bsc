@@ -231,7 +231,8 @@ func TestRunAheadScoutSeesLoadedValue(t *testing.T) {
 
 // TestStorageReadHook checks that the hook hears about reads that go to the
 // reader, not about slots the state already holds, and that a copy, such as a
-// scout, doesn't inherit it.
+// scout, doesn't inherit it. The test reader can't tell where its values come
+// from, so the hook must hear SourceUnknown.
 func TestStorageReadHook(t *testing.T) {
 	var (
 		addr = testrand.Address()
@@ -242,8 +243,14 @@ func TestStorageReadHook(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var reads []time.Duration
-	sdb.SetStorageReadHook(func(d time.Duration) { reads = append(reads, d) })
+	var (
+		reads   []time.Duration
+		sources []ReadSource
+	)
+	sdb.SetStorageReadHook(func(d time.Duration, source ReadSource) {
+		reads = append(reads, d)
+		sources = append(sources, source)
+	})
 
 	if cpy := sdb.Copy(); cpy.storageReadHook != nil {
 		t.Fatal("copy inherited the storage read hook")
@@ -255,6 +262,9 @@ func TestStorageReadHook(t *testing.T) {
 	}
 	if reads[0] < base.delay {
 		t.Fatalf("hook heard %v, want at least the reader's %v", reads[0], base.delay)
+	}
+	if sources[0] != SourceUnknown {
+		t.Fatalf("hook heard source %v, want %v", sources[0], SourceUnknown)
 	}
 	sdb.SetStorageReadHook(nil)
 	sdb.GetState(addr, testrand.Hash())

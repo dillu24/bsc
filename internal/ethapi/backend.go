@@ -56,7 +56,7 @@ type Backend interface {
 	RPCEVMTimeout() time.Duration       // global timeout for eth_call over rpc: DoS protection
 	RPCPrefetchThreads() int            // workers reading an eth_call's access list ahead of the call (0=off)
 	RPCRunAhead() bool                  // whether an eth_call without an access list starts a scout run to read ahead
-	RPCRunAheadSlowRead() time.Duration // storage read time that shows a call is waiting on disk and starts its scout
+	RPCRunAheadSlowRead() time.Duration // time of a state cache miss that shows a call is waiting on disk and starts its scout
 	RPCCallCache() int                  // megabytes of eth_call results kept to answer repeated calls (0=off)
 	RPCTxFeeCap() float64               // global tx fee cap for all transaction related APIs
 	UnprotectedAllowed() bool           // allows only for EIP155 transactions.

@@ -221,7 +221,7 @@ func (s *stateObject) GetCommittedState(key common.Hash) common.Hash {
 	s.db.StorageLoaded++
 
 	start := time.Now()
-	value, err := s.db.reader.Storage(s.address, key)
+	value, source, err := s.db.readStorage(s.address, key)
 	if err != nil {
 		s.db.setError(err)
 		return common.Hash{}
@@ -229,7 +229,7 @@ func (s *stateObject) GetCommittedState(key common.Hash) common.Hash {
 	elapsed := time.Since(start)
 	s.db.StorageReads += elapsed
 	if s.db.storageReadHook != nil {
-		s.db.storageReadHook(elapsed)
+		s.db.storageReadHook(elapsed, source)
 	}
 
 	// Schedule the resolved storage slots for prefetching if it's enabled.

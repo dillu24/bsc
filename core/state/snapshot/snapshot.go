@@ -146,6 +146,10 @@ type snapshot interface {
 
 	// StorageIterator creates a storage iterator over an arbitrary layer.
 	StorageIterator(account common.Hash, seek common.Hash) StorageIterator
+
+	// StorageWithMiss is Storage that also reports whether the slot missed the
+	// disk layer's clean cache, so it had to be read from the database.
+	StorageWithMiss(accountHash, storageHash common.Hash) ([]byte, bool, error)
 }
 
 // Config includes the configurations for snapshots.
