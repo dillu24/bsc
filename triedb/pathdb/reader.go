@@ -168,6 +168,36 @@ func (r *reader) Storage(accountHash, storageHash common.Hash) ([]byte, error) {
 	return blob, err
 }
 
+// StorageWithMiss is Storage that also reports whether the slot had to be read
+// from the database, having missed every diff layer, the disk layer's dirty
+// buffers and its clean cache. Only such reads can reach the disk.
+//
+// The stale fallback walks the layers down without knowing where the slot was
+// found, so it reports a miss: that keeps a caller from taking a disk read for
+// a memory one.
+func (r *reader) StorageWithMiss(accountHash, storageHash common.Hash) ([]byte, bool, error) {
+	l, err := r.db.tree.lookupStorage(accountHash, storageHash, r.state)
+	if err != nil {
+		return nil, false, err
+	}
+	// The lookup returns the diff layer that holds the slot, which serves it
+	// from memory, or the disk layer when no diff layer does.
+	var (
+		blob   []byte
+		missed bool
+	)
+	if dl, ok := l.(*diskLayer); ok {
+		blob, missed, err = dl.storageWithMiss(accountHash, storageHash, 0)
+	} else {
+		blob, err = l.storage(accountHash, storageHash, 0)
+	}
+	if errors.Is(err, errSnapshotStale) {
+		blob, err = r.layer.storage(accountHash, storageHash, 0)
+		return blob, true, err
+	}
+	return blob, missed, err
+}
+
 // NodeReader retrieves a layer belonging to the given state root.
 func (db *Database) NodeReader(root common.Hash) (database.NodeReader, error) {
 	layer := db.tree.get(root)

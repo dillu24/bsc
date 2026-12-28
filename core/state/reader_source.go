@@ -29,16 +29,16 @@ type ReadSource int
 
 const (
 	// SourceUnknown means the reader can't tell where the value came from.
-	// Today that's every reader but the snapshot's: the path scheme's flat
-	// state, the tries, and a snapshot that isn't ready to serve the slot.
+	// Today that's every reader but the flat state's: the tries, historical
+	// state, and flat state that isn't ready to serve the slot.
 	SourceUnknown ReadSource = iota
 
 	// SourceMemory means the value was in memory: in a recent block's
-	// changes (a diff layer) or in the snapshot's clean cache.
+	// changes (a diff layer) or in the flat state's clean cache.
 	SourceMemory
 
-	// SourceDatabase means the value missed the snapshot's clean cache and was
-	// read from the database. The database keeps a cache of its own, so the
+	// SourceDatabase means the value missed the flat state's clean cache and
+	// was read from the database. The database keeps a cache of its own, so the
 	// read may still not have touched the disk.
 	SourceDatabase
 )
@@ -56,7 +56,8 @@ func (s ReadSource) String() string {
 }
 
 // storageMissReader is implemented by flat state that can tell whether a slot
-// missed its clean cache: the snapshot's layers (see snapshot.StorageWithMiss).
+// missed its clean cache: the snapshot's layers in the hash scheme (see
+// snapshot.StorageWithMiss) and the path database's reader in the path scheme.
 type storageMissReader interface {
 	StorageWithMiss(accountHash, storageHash common.Hash) ([]byte, bool, error)
 }
@@ -77,9 +78,8 @@ func readStorageWithSource(r StateReader, addr common.Address, slot common.Hash)
 	return value, SourceUnknown, err
 }
 
-// storageWithSource is Storage that also says where the slot was found. Only
-// the snapshot can tell; other flat state, such as the path scheme's, gives
-// SourceUnknown.
+// storageWithSource is Storage that also says where the slot was found. Flat
+// state that can't tell gives SourceUnknown.
 func (r *flatReader) storageWithSource(addr common.Address, key common.Hash) (common.Hash, ReadSource, error) {
 	snap, ok := r.reader.(storageMissReader)
 	if !ok {

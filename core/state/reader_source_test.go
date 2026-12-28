@@ -30,6 +30,7 @@ import (
 	"github.com/ethereum/go-ethereum/internal/testrand"
 	"github.com/ethereum/go-ethereum/rlp"
 	"github.com/ethereum/go-ethereum/triedb"
+	"github.com/ethereum/go-ethereum/triedb/pathdb"
 )
 
 // fakeFlatState stands in for a snapshot: it serves slots in the flat state's
@@ -67,7 +68,7 @@ func (f *fakeFlatState) StorageWithMiss(accountHash, storageHash common.Hash) ([
 }
 
 // flatStateWithoutMiss hides StorageWithMiss, like flat state that can't tell
-// a cache miss, such as the path scheme's.
+// a cache miss.
 type flatStateWithoutMiss struct {
 	inner *fakeFlatState
 }
@@ -194,5 +195,72 @@ func TestStorageReadHookSource(t *testing.T) {
 	}
 	if source := readSource(reloaded); source != SourceMemory {
 		t.Fatalf("second read after reload: source %v, want %v", source, SourceMemory)
+	}
+}
+
+// TestStorageReadHookSourcePathScheme is TestStorageReadHookSource on the path
+// scheme, whose own flat state serves an eth_call's reads instead of the
+// snapshot: a recent block's change from memory, an older slot from the
+// database on its first read, then from the clean cache.
+func TestStorageReadHookSourcePathScheme(t *testing.T) {
+	var (
+		disk   = rawdb.NewMemoryDatabase()
+		config = &triedb.Config{PathDB: pathdb.Defaults}
+		tdb    = triedb.NewDatabase(disk, config)
+		addr   = testrand.Address()
+		slot   = testrand.Hash()
+		value  = testrand.Hash()
+	)
+	sdb, err := New(types.EmptyRootHash, NewMPTDatabase(tdb, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A nonce, so the commit doesn't drop the account as empty.
+	sdb.SetNonce(addr, 1, tracing.NonceChangeUnspecified)
+	sdb.SetState(addr, slot, value)
+	root, err := sdb.Commit(1, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// readSource reads the slot on a fresh state, as an eth_call would, and
+	// returns where the hook heard it was found.
+	readSource := func(tdb *triedb.Database) ReadSource {
+		t.Helper()
+		state, err := New(root, NewMPTDatabase(tdb, nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sources []ReadSource
+		state.SetStorageReadHook(func(_ time.Duration, source ReadSource) { sources = append(sources, source) })
+		if got := state.GetState(addr, slot); got != value {
+			t.Fatalf("value %x, want %x", got, value)
+		}
+		if len(sources) != 1 {
+			t.Fatalf("hook heard %d reads, want 1", len(sources))
+		}
+		return sources[0]
+	}
+	// The block that wrote the slot is still a diff layer, held in memory.
+	if source := readSource(tdb); source != SourceMemory {
+		t.Fatalf("slot in a diff layer: source %v, want %v", source, SourceMemory)
+	}
+
+	// Write the diff layer to the database, then open it again, as after a
+	// restart, so the clean cache starts empty.
+	if err := tdb.Commit(root, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := tdb.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened := triedb.NewDatabase(disk, config)
+	defer reopened.Close()
+
+	if source := readSource(reopened); source != SourceDatabase {
+		t.Fatalf("first read after reopening: source %v, want %v", source, SourceDatabase)
+	}
+	if source := readSource(reopened); source != SourceMemory {
+		t.Fatalf("second read after reopening: source %v, want %v", source, SourceMemory)
 	}
 }

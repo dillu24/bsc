@@ -245,13 +245,22 @@ func (dl *diskLayer) account(hash common.Hash, depth int) ([]byte, error) {
 //
 // Note the returned account is not a copy, please don't modify it.
 func (dl *diskLayer) storage(accountHash, storageHash common.Hash, depth int) ([]byte, error) {
+	blob, _, err := dl.storageWithMiss(accountHash, storageHash, depth)
+	return blob, err
+}
+
+// storageWithMiss is storage that also reports whether the slot missed both
+// the dirty buffers and the clean cache, so it had to be read from the
+// database. The database may still find it in its own memory, but only reads
+// that miss here can reach the disk.
+func (dl *diskLayer) storageWithMiss(accountHash, storageHash common.Hash, depth int) ([]byte, bool, error) {
 	// Hold the lock, ensure the parent won't be changed during the
 	// state accessing.
 	dl.lock.RLock()
 	defer dl.lock.RUnlock()
 
 	if dl.stale {
-		return nil, errSnapshotStale
+		return nil, false, errSnapshotStale
 	}
 	// Try to retrieve the trie node from the not-yet-written node buffer first
 	// (both the live one and the frozen one). Note the buffer is lock free since
@@ -268,7 +277,7 @@ func (dl *diskLayer) storage(accountHash, storageHash common.Hash, depth int) ([
 				} else {
 					stateStorageExistMeter.Mark(1)
 				}
-				return blob, nil
+				return blob, false, nil
 			}
 		}
 	}
@@ -279,7 +288,7 @@ func (dl *diskLayer) storage(accountHash, storageHash common.Hash, depth int) ([
 	key := storageKeySlice(accountHash, storageHash)
 	marker := dl.genMarker()
 	if marker != nil && bytes.Compare(key, marker) > 0 {
-		return nil, errNotCoveredYet
+		return nil, false, errNotCoveredYet
 	}
 	// Try to retrieve the storage slot from the memory cache
 	if dl.states != nil {
@@ -292,7 +301,7 @@ func (dl *diskLayer) storage(accountHash, storageHash common.Hash, depth int) ([
 			} else {
 				stateStorageExistMeter.Mark(1)
 			}
-			return blob, nil
+			return blob, false, nil
 		}
 		cleanStateMissMeter.Mark(1)
 	}
@@ -315,7 +324,7 @@ func (dl *diskLayer) storage(accountHash, storageHash common.Hash, depth int) ([
 		stateStorageExistMeter.Mark(1)
 		stateStorageExistDiskMeter.Mark(1)
 	}
-	return blob, nil
+	return blob, true, nil
 }
 
 // update implements the layer interface, returning a new diff layer on top
