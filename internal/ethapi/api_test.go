@@ -30,6 +30,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -4548,6 +4549,88 @@ func TestGetStorageValues(t *testing.T) {
 	}, latest)
 	if err == nil {
 		t.Fatal("expected error for exceeding slot limit")
+	}
+}
+
+// slowCountingReader counts the storage reads that reach a state's reader. Each
+// one takes a moment, so anything reading ahead of a call has time to show up.
+type slowCountingReader struct {
+	state.Reader
+	reads atomic.Int32
+}
+
+func (r *slowCountingReader) Storage(addr common.Address, slot common.Hash) (common.Hash, error) {
+	r.reads.Add(1)
+	time.Sleep(2 * time.Millisecond)
+	return r.Reader.Storage(addr, slot)
+}
+
+// TestCallReadAheadSkipsHistoricState checks that run-ahead and the access list
+// prefetch read slots ahead of a call on live state, but not on historic state,
+// and that the call's result is right on both.
+func TestCallReadAheadSkipsHistoricState(t *testing.T) {
+	t.Parallel()
+
+	const slots = 10
+	var (
+		contract = common.HexToAddress("0xc0de")
+		code     []byte // reads every slot, then returns the last one
+		storage  = make(map[common.Hash]common.Hash)
+		list     = types.AccessList{{Address: contract}}
+	)
+	for i := byte(1); i <= slots; i++ {
+		slot := common.BytesToHash([]byte{i})
+		storage[slot] = common.BytesToHash([]byte{100 + i})
+		list[0].StorageKeys = append(list[0].StorageKeys, slot)
+		code = append(code, byte(vm.PUSH1), i, byte(vm.SLOAD), byte(vm.PUSH1), 0, byte(vm.MSTORE))
+	}
+	code = append(code, byte(vm.PUSH1), 32, byte(vm.PUSH1), 0, byte(vm.RETURN))
+	want := storage[common.BytesToHash([]byte{slots})]
+
+	genesis := &core.Genesis{
+		Config: params.MergedTestChainConfig,
+		Alloc:  types.GenesisAlloc{contract: {Code: code, Storage: storage, Balance: new(big.Int)}},
+	}
+	backend := newTestBackend(t, 1, genesis, beacon.New(ethash.NewFaker()), func(i int, b *core.BlockGen) {
+		b.SetPoS()
+	})
+	header := backend.CurrentHeader()
+	live, err := backend.chain.StateAt(header)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Real state history needs a long chain and a background index, so this
+	// one is a history database that reads the live state's values.
+	historic := state.NewHistoricDatabase(live.Database().TrieDB(), nil)
+
+	for _, tt := range []struct {
+		name      string
+		db        state.Database
+		list      *types.AccessList
+		wantAhead bool
+	}{
+		{"live state, run-ahead", live.Database(), nil, true},
+		{"live state, access list", live.Database(), &list, true},
+		{"historic state, run-ahead", historic, nil, false},
+		{"historic state, access list", historic, &list, false},
+	} {
+		counter := &slowCountingReader{Reader: live.Reader()}
+		statedb, err := state.NewWithReader(header.Root, tt.db, counter)
+		if err != nil {
+			t.Fatal(err)
+		}
+		args := TransactionArgs{To: &contract, AccessList: tt.list}
+		result, err := doCall(context.Background(), backend, args, statedb, header, nil, nil, 0, 10_000_000)
+		if err != nil {
+			t.Fatalf("%s: %v", tt.name, err)
+		}
+		if got := common.BytesToHash(result.Return()); result.Err != nil || got != want {
+			t.Errorf("%s: got %x (error %v), want %x", tt.name, got, result.Err, want)
+		}
+		// The call itself reads each slot once, so any more were read ahead.
+		if reads := counter.reads.Load(); (reads > slots) != tt.wantAhead {
+			t.Errorf("%s: got %d reads of %d slots, want reading ahead: %v", tt.name, reads, slots, tt.wantAhead)
+		}
 	}
 }
 

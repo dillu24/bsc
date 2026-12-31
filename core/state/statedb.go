@@ -464,6 +464,16 @@ func (s *StateDB) Database() Database {
 	return s.db
 }
 
+// Historic reports whether s is an old state, rebuilt from the state history of
+// the path scheme (see HistoricDB), rather than one still kept in full.
+//
+// Its reader takes one lock for each whole read, so reading its slots on several
+// goroutines isn't faster than reading them in turn.
+func (s *StateDB) Historic() bool {
+	_, ok := s.db.(*HistoricDB)
+	return ok
+}
+
 // Reader retrieves the low level database reader supporting the
 // lower level operations.
 func (s *StateDB) Reader() Reader {

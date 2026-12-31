@@ -1019,10 +1019,15 @@ func doCall(ctx context.Context, b Backend, args TransactionArgs, state *state.S
 	// Read the access list's slots in parallel while the call runs, so it
 	// doesn't wait on disk for each cold slot in turn. Off unless configured.
 	// Without a list, a scout run of the call can find the slots instead.
-	if args.AccessList != nil {
+	//
+	// Historic state is left out: its reads can't run in parallel, so reading
+	// ahead would only make the call wait for the extra reads.
+	switch {
+	case state.Historic():
+	case args.AccessList != nil:
 		stop := state.PrefetchAccessList(*args.AccessList, b.RPCPrefetchThreads())
 		defer stop()
-	} else if b.RPCRunAhead() {
+	case b.RPCRunAhead():
 		stop := runAhead(ctx, b, args, state, header, blockCtx, precompiles, globalGasCap)
 		defer stop()
 	}
