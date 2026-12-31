@@ -280,18 +280,10 @@ func (r *HistoricalStateReader) AccountRLP(address common.Address) ([]byte, erro
 		historicalAccountReadTimer.UpdateSince(start)
 	}(time.Now())
 
-	// TODO(rjl493456442): Theoretically, the obtained disk layer could become stale
-	// within a very short time window.
-	//
-	// While reading the account data while holding `db.tree.lock` can resolve
-	// this issue, but it will introduce a heavy contention over the lock.
-	//
-	// Let's optimistically assume the situation is very unlikely to happen,
-	// and try to define a low granularity lock if the current approach doesn't
-	// work later.
-	dl := r.db.tree.bottom()
 	hash := crypto.Keccak256Hash(address.Bytes())
-	latest, err := dl.account(hash, 0)
+	dl, latest, err := r.db.tree.readBottom(func(dl *diskLayer) ([]byte, error) {
+		return dl.account(hash, 0)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -330,19 +322,11 @@ func (r *HistoricalStateReader) Storage(address common.Address, key common.Hash)
 		historicalStorageReadTimer.UpdateSince(start)
 	}(time.Now())
 
-	// TODO(rjl493456442): Theoretically, the obtained disk layer could become stale
-	// within a very short time window.
-	//
-	// While reading the account data while holding `db.tree.lock` can resolve
-	// this issue, but it will introduce a heavy contention over the lock.
-	//
-	// Let's optimistically assume the situation is very unlikely to happen,
-	// and try to define a low granularity lock if the current approach doesn't
-	// work later.
-	dl := r.db.tree.bottom()
 	addrHash := crypto.Keccak256Hash(address.Bytes())
 	keyHash := crypto.Keccak256Hash(key.Bytes())
-	latest, err := dl.storage(addrHash, keyHash, 0)
+	dl, latest, err := r.db.tree.readBottom(func(dl *diskLayer) ([]byte, error) {
+		return dl.storage(addrHash, keyHash, 0)
+	})
 	if err != nil {
 		return nil, err
 	}

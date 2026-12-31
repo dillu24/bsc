@@ -18,6 +18,7 @@ package pathdb
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -213,5 +214,108 @@ func TestHistoricalStateReader(t *testing.T) {
 	_, err = env.db.HistoricReader(realRoot)
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
+	}
+}
+
+// TestHistoricalStateReaderReplacedLayer checks that reads of an old state get
+// their value when the disk layer is replaced after they picked it.
+func TestHistoricalStateReaderReplacedLayer(t *testing.T) {
+	maxDiffLayers = 4
+	defer func() {
+		maxDiffLayers = 128
+	}()
+
+	env := newTester(t, &testerConfig{layers: 32, enableIndex: true})
+	defer env.release()
+	waitIndexing(env.db)
+
+	root := env.roots[9]
+	reader, err := env.db.HistoricReader(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(name string, want []byte, read func() ([]byte, error)) {
+		t.Helper()
+
+		// Holding the layer's lock stops the read right after it picked the
+		// layer. Swap in a copy meanwhile, as a new block would.
+		old := env.db.tree.bottom()
+		old.lock.Lock()
+
+		var (
+			got  []byte
+			err  error
+			done = make(chan struct{})
+		)
+		go func() {
+			defer close(done)
+			got, err = read()
+		}()
+		time.Sleep(50 * time.Millisecond)
+
+		env.db.tree.lock.Lock()
+		env.db.tree.base = newDiskLayer(old.root, old.id, old.db, old.nodes, old.states, old.buffer, old.frozen)
+		env.db.tree.lock.Unlock()
+		old.stale = true
+		old.lock.Unlock()
+
+		<-done
+		if err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("%s: got %x (error %v), want %x", name, got, err, want)
+		}
+	}
+	for addrHash, storage := range env.snapStorages[root] {
+		if len(storage) == 0 {
+			continue
+		}
+		addr := env.accountPreimage(addrHash)
+		check("account", env.snapAccounts[root][addrHash], func() ([]byte, error) {
+			return reader.AccountRLP(addr)
+		})
+		for keyHash, want := range storage {
+			check("storage", want, func() ([]byte, error) {
+				return reader.Storage(addr, env.hashPreimage(keyHash))
+			})
+			break // one slot is enough
+		}
+		return
+	}
+	t.Fatal("no account with storage to read")
+}
+
+// TestReadBottom checks that a read is tried again when a new state replaces the
+// disk layer, and given up when the layer went stale without a replacement.
+func TestReadBottom(t *testing.T) {
+	maxDiffLayers = 4
+	defer func() {
+		maxDiffLayers = 128
+	}()
+
+	env := newTester(t, &testerConfig{layers: 8})
+	defer env.release()
+
+	// The first read finds its layer just replaced, the second one succeeds.
+	var (
+		old   = env.db.tree.bottom()
+		calls int
+	)
+	dl, _, err := env.db.tree.readBottom(func(dl *diskLayer) ([]byte, error) {
+		if calls++; calls == 1 {
+			env.extend(1)
+		}
+		return dl.account(common.Hash{}, 0)
+	})
+	if err != nil || calls != 2 || dl == old || dl != env.db.tree.bottom() {
+		t.Fatalf("replaced layer: got error %v after %d reads, new layer: %v, want none after 2 on the new layer", err, calls, dl != old)
+	}
+	// Without a replacement, trying again would never end.
+	calls = 0
+	env.db.tree.bottom().markStale()
+	_, _, err = env.db.tree.readBottom(func(dl *diskLayer) ([]byte, error) {
+		calls++
+		return dl.account(common.Hash{}, 0)
+	})
+	if !errors.Is(err, errSnapshotStale) || calls != 1 {
+		t.Fatalf("stale layer: got error %v after %d reads, want %v after 1", err, calls, errSnapshotStale)
 	}
 }

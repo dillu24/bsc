@@ -314,6 +314,29 @@ func (tree *layerTree) bottom() *diskLayer {
 	return tree.base
 }
 
+// readBottom calls read with the disk layer, and returns the value it read along
+// with the layer it came from.
+//
+// A new block can replace the disk layer after it was picked and before it is
+// read. The read then fails with errSnapshotStale, so it is tried again on the
+// replacement. A layer that went stale without a replacement, as when the
+// database is disabled, still gives the error.
+func (tree *layerTree) readBottom(read func(dl *diskLayer) ([]byte, error)) (*diskLayer, []byte, error) {
+	dl := tree.bottom()
+	for {
+		blob, err := read(dl)
+		if err == nil {
+			return dl, blob, nil
+		}
+		// While a block is replacing the layer, bottom waits for it to finish.
+		next := tree.bottom()
+		if !errors.Is(err, errSnapshotStale) || next == dl {
+			return nil, nil, err
+		}
+		dl = next
+	}
+}
+
 // lookupAccount returns the layer that is guaranteed to contain the account data
 // corresponding to the specified state root being queried.
 func (tree *layerTree) lookupAccount(accountHash common.Hash, state common.Hash) (layer, error) {
